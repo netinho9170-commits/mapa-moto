@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mapa da Moto — Meta Corrida</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<style>
+  :root { color-scheme: light dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, -apple-system, Roboto, sans-serif; background: #0f172a; color: #e5e7eb; }
+  header { padding: 12px 14px; background: #111827; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  header h1 { font-size: 17px; margin: 0; color: #22c55e; flex: 1; }
+  button { background: #1b8a3a; color: #fff; border: 0; border-radius: 8px; padding: 9px 14px; font-size: 14px; }
+  button.sec { background: #374151; }
+  #config { padding: 14px; background: #111827; display: none; }
+  #config.open { display: block; }
+  #config label { display: block; font-size: 13px; margin: 10px 0 4px; color: #9ca3af; }
+  #config input { width: 100%; padding: 10px; border-radius: 8px; border: 1px solid #374151; background: #0f172a; color: #e5e7eb; font-size: 15px; }
+  #map { height: 62vh; width: 100%; background: #1f2937; }
+  #painel { padding: 12px 14px; }
+  .linha { display: flex; justify-content: space-between; padding: 7px 0; border-bottom: 1px solid #1f2937; font-size: 15px; }
+  .linha b { color: #fff; }
+  .motoitem { background:#111827; border-radius:10px; padding:10px 12px; margin-bottom:8px; cursor:pointer; }
+  .motoitem.ativa { outline: 2px solid #22c55e; }
+  .verde { color:#22c55e; } .cinza { color:#9ca3af; } .vermelho { color:#ef4444; }
+  small { color:#6b7280; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Mapa da Moto</h1>
+  <button id="btnCfg" class="sec">Configurar</button>
+  <button id="btnAtual">Atualizar</button>
+</header>
+
+<div id="config">
+  <label>Link do Firebase (ex. https://xxx-default-rtdb.firebaseio.com)</label>
+  <input id="url" placeholder="https://...firebaseio.com">
+  <label>Código secreto (o mesmo que está no app do celular)</label>
+  <input id="codigo" placeholder="código">
+  <div style="margin-top:12px; display:flex; gap:8px;">
+    <button id="salvar">Salvar</button>
+    <button id="fechar" class="sec">Fechar</button>
+  </div>
+  <p><small>Os dados ficam guardados só neste navegador. Qualquer um com este link e o código consegue ver a moto, então guarde o código.</small></p>
+</div>
+
+<div id="map"></div>
+<div id="painel"><p style="padding:14px; color:#9ca3af;">Toque em <b>Configurar</b> e informe o link do Firebase e o código.</p></div>
+
+<script>
+const $ = s => document.querySelector(s);
+let map, marcadores = {}, trilhas = {}, motoSelecionada = null, primeiraVez = true;
+
+function initMap() {
+  map = L.map('map').setView([-3.1, -60.0], 12);
+  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
+    { maxZoom: 19, attribution: '© OpenStreetMap' }).addTo(map);
+}
+
+function cfg() { return { url: (localStorage.url||'').replace(/\/$/,''), codigo: localStorage.codigo||'' }; }
+
+function quando(ts) {
+  const s = Math.floor(Date.now()/1000) - ts;
+  if (s < 60) return 'agora mesmo';
+  if (s < 3600) return 'há ' + Math.floor(s/60) + ' min';
+  if (s < 86400) return 'há ' + Math.floor(s/3600) + ' h';
+  return 'há ' + Math.floor(s/86400) + ' dias';
+}
+
+async function carregar() {
+  const c = cfg();
+  if (!c.url || !c.codigo) { $('#config').classList.add('open'); return; }
+  try {
+    const r = await fetch(`${c.url}/t/${c.codigo}/motos.json`);
+    const dados = await r.json();
+    render(dados);
+  } catch (e) {
+    $('#painel').innerHTML = '<p style="padding:14px;color:#ef4444;">Não consegui ler os dados. Confira o link e o código.</p>';
+  }
+}
+
+function render(dados) {
+  const painel = $('#painel');
+  if (!dados) { painel.innerHTML = '<p style="padding:14px;color:#9ca3af;">Nenhuma moto enviou posição ainda.</p>'; return; }
+  const nomes = Object.keys(dados);
+  painel.innerHTML = '';
+  nomes.forEach(nome => {
+    const a = dados[nome].atual;
+    if (!a) return;
+    const vel = a.vel >= 0 ? a.vel + ' km/h' : '—';
+    const idade = Math.floor(Date.now()/1000) - a.ts;
+    const cor = idade < 300 ? 'verde' : (idade < 3600 ? 'cinza' : 'vermelho');
+    const div = document.createElement('div');
+    div.className = 'motoitem' + (nome === motoSelecionada ? ' ativa' : '');
+    div.innerHTML = `<div class="linha"><span><b>${nome}</b></span><span class="${cor}">${quando(a.ts)}</span></div>
+      <div class="linha"><span>Velocidade</span><b>${vel}</b></div>
+      <small>Toque para centralizar no mapa</small>`;
+    div.onclick = () => { motoSelecionada = nome; focar(nome, a); render(dados); };
+    painel.appendChild(div);
+
+    // marcador
+    const pos = [a.lat, a.lng];
+    if (marcadores[nome]) marcadores[nome].setLatLng(pos);
+    else marcadores[nome] = L.marker(pos).addTo(map).bindPopup(nome);
+    marcadores[nome].getPopup().setContent(`<b>${nome}</b><br>${vel} · ${quando(a.ts)}`);
+
+    // trilha
+    const h = dados[nome].historico;
+    if (h) {
+      const pts = Object.values(h).sort((x,y)=>x.ts-y.ts).map(p=>[p.lat,p.lng]);
+      if (trilhas[nome]) trilhas[nome].setLatLngs(pts);
+      else trilhas[nome] = L.polyline(pts, { color:'#22c55e', weight:4, opacity:0.7 }).addTo(map);
+    }
+  });
+  if (primeiraVez && nomes.length) {
+    const a = dados[nomes[0]].atual; if (a) { map.setView([a.lat,a.lng], 15); primeiraVez = false; }
+  }
+}
+
+function focar(nome, a) { map.setView([a.lat, a.lng], 16); marcadores[nome]?.openPopup(); }
+
+$('#btnCfg').onclick = () => $('#config').classList.toggle('open');
+$('#fechar').onclick = () => $('#config').classList.remove('open');
+$('#btnAtual').onclick = carregar;
+$('#salvar').onclick = () => {
+  localStorage.url = $('#url').value.trim();
+  localStorage.codigo = $('#codigo').value.trim();
+  $('#config').classList.remove('open');
+  primeiraVez = true; carregar();
+};
+
+initMap();
+$('#url').value = localStorage.url || '';
+$('#codigo').value = localStorage.codigo || '';
+carregar();
+setInterval(carregar, 15000);
+</script>
+</body>
+</html>
